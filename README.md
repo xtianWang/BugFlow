@@ -1,5 +1,7 @@
 # BugFlow
 
+V2可靠性修复的执行、恢复和独立验收配置见 [V2说明](docs/v2-reliability.md)。
+
 面向个人开发者和小型团队的 Issue 管理后端，扩展了需要用户审批的 AI Debug Agent。
 业务 API 与 Agent 共用 FastAPI、SQLAlchemy、JWT 和项目 Owner/Member 权限，适合展示 Python 后端与 Agent 工程实践。
 `main` 保留原业务 v1，Agent 当前位于 `feat/ai-debug-agent-v1`；它是受控学习原型，不是生产级自主修复平台。

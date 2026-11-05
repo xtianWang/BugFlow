@@ -1,5 +1,5 @@
-"""One-shot durable queue consumer: python -m app.agent.worker."""
-from sqlalchemy import select, update
+"""One-shot consumer; run periodically to recover expired executions and claim work."""
+import time
 from sqlalchemy.orm import Session
 from app.database import engine
 from app.models import User
@@ -10,45 +10,83 @@ from app.agent.workspace import workspace
 from app.agent.sandbox import Sandbox, ExecutionTimeout, Cancelled
 from app.agent.llm import LLM
 from app.agent.debug import debug
+from app.agent.lifecycle import claim, checkpoint, recover_expired
+from app.agent.acceptance import run_acceptance
 
 
 def run_one(factory=lambda: Session(engine), llm=None, sandbox=None):
-    llm, sandbox = llm or LLM(), sandbox or Sandbox()
-    with factory() as db:
-        task = db.scalar(select(DebugTask).where(DebugTask.status == "queued").order_by(DebugTask.created_at))
-        if task is None:
-            return None
-        task_id = task.id
-        claim = db.execute(update(DebugTask).where(DebugTask.id == task_id,
-                                                  DebugTask.status == "queued").values(status="running"))
-        db.commit()
-        if claim.rowcount != 1:
-            return None
-        def cancelled():
-            with factory() as check:
-                return check.get(DebugTask, task_id).status == "cancelled"
-        try:
+    recover_expired(factory)
+    ownership = claim(factory)
+    if ownership is None:
+        return None
+    task_id, token = ownership
+    deadline = time.monotonic() + 300
+    report = {"baseline": None, "tests": [], "trace": [], "diff": "", "verified": False,
+              "validation": "not_evaluated", "independent_validation": "not_run"}
+
+    def guard():
+        checkpoint(factory, task_id, token)
+        if time.monotonic() >= deadline:
+            raise ExecutionTimeout("Execution time budget exceeded")
+        return False
+
+    def save():
+        checkpoint(factory, task_id, token, report)
+
+    try:
+        guard()
+        with factory() as db:
+            task = db.get(DebugTask, task_id)
             owner = db.get(User, task.approver_id)
             if owner is None or not owner.is_active:
                 raise RuntimeError("Approver no longer active")
             require_project_owner(get_project_or_404(db, task.project_id), owner)
             repo = binding(task.project_id, task.repository)
-            sandbox.check()
-            with workspace(repo, task.revision) as (path, files):
-                report = debug(path, files, task.reason, llm, sandbox, cancelled)
-            status = "succeeded" if report["verified"] else "failed"
-        except Cancelled:
-            status, report = "cancelled", {"error": "Cancelled"}
-        except ExecutionTimeout:
-            status, report = "timed_out", {"error": "Execution time budget exceeded"}
-        except Exception as error:
-            status, report = "failed", {"error": type(error).__name__,
-                                        "message": "Execution failed; check operator configuration"}
-        db.execute(update(DebugTask).where(DebugTask.id == task_id,
-            DebugTask.status == "running").values(status=status, report=report))
-        db.commit()
-        return task_id
+            revision, reason = task.revision, task.reason
+            project_id, repository = task.project_id, task.repository
+        sandbox = sandbox or Sandbox()
+        llm = llm or LLM()
+        if isinstance(llm, LLM):
+            llm.execution_guard = guard
+            llm.execution_deadline = deadline
+        sandbox.check()
+        guard()
+        with workspace(repo, revision) as (path, files):
+            debug(path, files, reason, llm, sandbox, guard,
+                  report=report, persist=save, deadline=deadline)
+            if report["verified"]:
+                guard()
+                acceptance = run_acceptance(project_id, repository, path, files, sandbox, guard)
+                report["independent_validation"] = acceptance["status"]
+                report["acceptance"] = acceptance
+                if acceptance["status"] == "failed":
+                    report["verified"] = False
+                    report["validation"] = "independent_tests_failed"
+                elif acceptance["status"] == "passed":
+                    report["validation"] = "independent_tests_passed"
+                save()
+        guard()
+        status = "succeeded" if report["verified"] else "failed"
+    except Cancelled:
+        status = "cancelled"
+        report["error"] = "Cancelled"
+    except ExecutionTimeout:
+        status = "timed_out"
+        report["error"] = "Execution time budget exceeded"
+    except Exception as error:
+        status = "failed"
+        report["error"] = type(error).__name__
+        report["message"] = "Execution failed; check operator configuration"
+    try:
+        checkpoint(factory, task_id, token, report, status)
+    except Cancelled:
+        pass  # A cancelled/recovered task cannot be overwritten by an old worker.
+    return task_id
 
 
 if __name__ == "__main__":
-    print(run_one() or "No queued task")
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recover", action="store_true", help="Fail expired tasks without claiming work")
+    args = parser.parse_args()
+    print(recover_expired(lambda: Session(engine)) if args.recover else run_one() or "No queued task")

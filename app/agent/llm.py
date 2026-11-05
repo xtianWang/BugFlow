@@ -74,6 +74,17 @@ class LLM:
     """Real Chat Completions tool calling; no fallback answers."""
     def __init__(self):
         self._verified = None
+        self.execution_guard = None
+        self.execution_deadline = None
+
+    def _guard(self):
+        if self.execution_guard is not None:
+            self.execution_guard()
+        remaining = 30 if self.execution_deadline is None else self.execution_deadline - time.monotonic()
+        if remaining <= 0:
+            from app.agent.sandbox import ExecutionTimeout
+            raise ExecutionTimeout("Execution time budget exceeded")
+        return min(30, remaining)
 
     def complete(self, messages, tools):
         settings = Settings.load()
@@ -95,19 +106,22 @@ class LLM:
         if tools:
             payload.update(tools=tools, tool_choice=choice)
         for attempt in range(2):
+            timeout = self._guard()
             try:
-                with httpx.Client(timeout=30, trust_env=False) as client:
+                with httpx.Client(timeout=timeout, trust_env=False) as client:
                     with client.stream("POST", settings.base + "/chat/completions",
                         headers={"Authorization": f"Bearer {settings.key}"}, json=payload) as response:
                         body = bytearray()
                         deadline = time.monotonic() + 30
                         for chunk in response.iter_bytes():
+                            self._guard()
                             if time.monotonic() > deadline:
                                 raise ModelError("llm_timeout")
                             body.extend(chunk)
                             if len(body) > 128_000:
                                 raise ModelError("llm_invalid_response")
                         response.raise_for_status()
+                self._guard()
                 message = json.loads(body)["choices"][0]["message"]
                 if not isinstance(message, dict):
                     raise ValueError()

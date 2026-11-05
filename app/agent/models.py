@@ -27,3 +27,10 @@ class AgentTrace(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     events: Mapped[list] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(20), default="running")
+
+
+class DebugLease(Base):
+    __tablename__ = "agent_debug_leases"
+    task_id: Mapped[str] = mapped_column(ForeignKey("agent_debug_tasks.id"), primary_key=True)
+    token: Mapped[str] = mapped_column(String(36))
+    expires_at: Mapped[float]
