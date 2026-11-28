@@ -34,3 +34,11 @@ class DebugLease(Base):
     task_id: Mapped[str] = mapped_column(ForeignKey("agent_debug_tasks.id"), primary_key=True)
     token: Mapped[str] = mapped_column(String(36))
     expires_at: Mapped[float]
+
+
+class IssueTaskLink(Base):
+    __tablename__ = "agent_issue_task_links"
+    task_id: Mapped[str] = mapped_column(ForeignKey("agent_debug_tasks.id"), primary_key=True)
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"), index=True)
+    # SQLite may reuse a deleted Issue's numeric ID when foreign keys are disabled.
+    issue_created_at: Mapped[datetime]

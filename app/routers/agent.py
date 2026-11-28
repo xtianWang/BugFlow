@@ -1,15 +1,16 @@
 from typing import Literal
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models import User
 from app.permissions import get_project_or_404, require_project_access, require_project_owner
 from app.agent.llm import LLM
-from app.agent.models import AgentTrace, DebugTask
+from app.agent.models import AgentTrace, DebugTask, IssueTaskLink
 from app.agent.service import run_chat
+from app.agent.history import authorize, related
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 
@@ -21,6 +22,7 @@ def get_llm():
 class Chat(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project_id: int
+    issue_id: int | None = Field(default=None, gt=0)
     message: str = Field(min_length=1, max_length=4000)
 
 
@@ -49,7 +51,29 @@ def task_access(db, user, task_id, owner=False):
 @router.post("/chat")
 def chat(data: Chat, db: Session = Depends(get_db),
          user: User = Depends(get_current_user), llm=Depends(get_llm)):
-    return run_chat(db, user, data.project_id, data.message, llm)
+    return run_chat(db, user, data.project_id, data.message, llm, data.issue_id)
+
+
+@router.get("/projects/{project_id}/related-issues")
+def related_issues(project_id: int, q: str = Query(min_length=1, max_length=200),
+                   issue_id: int | None = Query(default=None, gt=0),
+                   db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return related(db, user, project_id, q, issue_id)
+
+
+@router.get("/projects/{project_id}/issues/{issue_id}/debug-history")
+def debug_history(project_id: int, issue_id: int, offset: int = Query(default=0, ge=0),
+                  db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    issue = authorize(db, user, project_id, issue_id)
+    rows = db.execute(select(DebugTask.id, DebugTask.status, DebugTask.decision, DebugTask.created_at,
+                             DebugTask.report["independent_validation"].as_string())
+                      .join(IssueTaskLink, IssueTaskLink.task_id == DebugTask.id)
+                      .where(DebugTask.project_id == project_id, IssueTaskLink.issue_id == issue.id,
+                             IssueTaskLink.issue_created_at == issue.created_at)
+                      .order_by(DebugTask.created_at.desc(), DebugTask.id).offset(offset).limit(50))
+    return [dict(task_id=id_, url=f"/agent/tasks/{id_}", status=status, decision=decision,
+                 created_at=created, independent_validation=validation or "not_run")
+            for id_, status, decision, created, validation in rows]
 
 
 @router.get("/tasks/{task_id}")

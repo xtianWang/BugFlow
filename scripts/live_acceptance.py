@@ -120,7 +120,8 @@ def main():
             started = time.monotonic()
             question = (f"Read the current project and Issue {issue['id']} using tools. Decide if source debugging is needed. "
                         "If needed, propose Debug for repository alias acceptance-fixture; do not claim authorization.")
-            result = client.post("/agent/chat", json={"project_id": p["id"], "message": question}, headers=headers)
+            result = client.post("/agent/chat", json={"project_id": p["id"], "issue_id": issue["id"],
+                                                      "message": question}, headers=headers)
             if result.status_code != 200:
                 print(json.dumps({"passed": False, "stage": "chat", "error": result.json()}))
                 return 1
@@ -147,6 +148,15 @@ def main():
                 report["passed"] &= completed["report"].get("independent_validation") == "passed"
             if report["passed"]:
                 assert client.post(url + "/review", json={"decision": "accepted"}, headers=headers).status_code == 200
+                timeline = client.get(f"/agent/projects/{p['id']}/issues/{issue['id']}/debug-history", headers=headers)
+                timeline.raise_for_status()
+                assert timeline.json()[0]["task_id"] == task_ids[0]
+                assert timeline.json()[0]["decision"] == "accepted"
+                history = client.get(f"/agent/projects/{p['id']}/related-issues", headers=mh,
+                                     params={"q": title})
+                history.raise_for_status()
+                assert history.json()[0]["reports"][0]["task_id"] == task_ids[0]
+                report["history_reference_verified"] = True
             if contains_credential(report, os.environ["BUGFLOW_LLM_API_KEY"]):
                 print('{"passed":false,"error":"secret_echo_blocked"}')
                 return 1
