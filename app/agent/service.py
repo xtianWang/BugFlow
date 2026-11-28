@@ -51,6 +51,18 @@ def issue_data(issue):
         "id", "project_id", "title", "description", "status", "priority", "assignee_id")}
 
 
+def propose_task(db, user, project_id, repository, reason, issue_id=None):
+    issue = authorize(db, user, project_id, issue_id)
+    task = DebugTask(project_id=project_id, requester_id=user.id, repository=repository,
+                     revision=revision(binding(project_id, repository)), reason=reason)
+    db.add(task)
+    if issue is not None:
+        db.flush()
+        db.add(IssueTaskLink(task_id=task.id, issue_id=issue.id, issue_created_at=issue.created_at))
+    db.commit()
+    return task
+
+
 def run_chat(db, user, project_id, question, llm, issue_id=None):
     project = get_project_or_404(db, project_id)
     require_project_access(db, project, user)
@@ -115,16 +127,7 @@ def run_chat(db, user, project_id, question, llm, issue_id=None):
                         if tasks:
                             result = {"task_id": tasks[0], "status": "awaiting_authorization"}
                         else:
-                            path = binding(project_id, args.repository)
-                            task = DebugTask(project_id=project_id, requester_id=user.id,
-                                             repository=args.repository, revision=revision(path), reason=args.reason)
-                            db.add(task)
-                            if issue_id is not None:
-                                selected = authorize(db, user, project_id, issue_id)
-                                db.flush()
-                                db.add(IssueTaskLink(task_id=task.id, issue_id=selected.id,
-                                                     issue_created_at=selected.created_at))
-                            db.commit()
+                            task = propose_task(db, user, project_id, args.repository, args.reason, issue_id)
                             tasks.append(task.id)
                             result = {"task_id": task.id, "status": task.status}
                     events.append({"step": step, "tool": name, "ok": True})
