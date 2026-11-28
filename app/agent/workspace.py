@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import os
 from pathlib import Path, PurePosixPath
 import tempfile
 from app.agent.repositories import git, RepositoryError
@@ -37,6 +38,8 @@ def workspace(repo, revision):
                 target = path / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content, encoding="utf-8", newline="")
+                if os.name == "posix" and mode == "100755":
+                    target.chmod(target.stat().st_mode | 0o100)
                 files.append(name)
             yield path, files
         finally:

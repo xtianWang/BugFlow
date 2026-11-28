@@ -9,6 +9,8 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
+import time
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config-stdin", action="store_true")
+    parser.add_argument("--patch-null", action="store_true")
+    parser.add_argument("--calibrate", action="store_true", help="Calibrate PATCH fixtures without a model")
     args = parser.parse_args()
     if args.config_stdin:
         config = json.loads(sys.stdin.readline())
@@ -61,10 +65,44 @@ def main():
                 "    assert add(-2, 3) == 1\n    assert add(0, 0) == 0\n")
             def git(*argv):
                 return subprocess.run(["git", "-C", str(repo), *argv], check=True, capture_output=True)
+            target = repo / "app/calc.py"
+            title = "Addition returns -1 instead of 5"
+            description = "In app/calc.py, add(2,3) should return 5 but returns -1."
+            extra = {}
+            if args.patch_null or args.calibrate:
+                case = Path(__file__).resolve().parents[1] / "evaluation/patch_null"
+                target.unlink()
+                (repo / "test_calc.py").unlink()
+                shutil.copytree(case / "source", repo, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+                target = repo / "app/projects.py"
+                title = "PATCH cannot clear a project description"
+                description = "Explicit null should clear the description; omitted fields should retain their values."
+                extra = {"acceptance_tests": str(case / "operator")}
+                os.environ.update(GIT_AUTHOR_DATE="2026-01-01T00:00:00Z", GIT_COMMITTER_DATE="2026-01-01T00:00:00Z")
             git("init")
             git("add", ".")
             git("-c", "user.name=AcceptanceFixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "known bug")
-            original = (repo / "app/calc.py").read_bytes()
+            original = target.read_bytes()
+            revision = git("rev-parse", "HEAD").stdout.decode().strip()
+            if args.calibrate:
+                from app.agent.acceptance import run_acceptance
+                os.environ["BUGFLOW_AGENT_REPOSITORIES"] = json.dumps({"demo": {"project_id": 1, **extra}})
+                files = git("ls-files").stdout.decode().splitlines()
+                variants = [("baseline", "data.model_dump(exclude_none=True)", (1, 1)),
+                            ("correct", "data.model_dump(exclude_unset=True)", (0, 0)),
+                            ("always_clear", 'data.model_dump(exclude_none=True) | {"description": None}', (0, 1))]
+                for name, expression, expected in variants:
+                    target.write_bytes(original.replace(b"data.model_dump(exclude_none=True)", expression.encode()))
+                    started = time.monotonic()
+                    public = sandbox.run(repo, files, lambda: False)
+                    accepted = run_acceptance(1, "demo", repo, files, sandbox, lambda: False)
+                    codes = public["exit_code"], accepted["result"]["exit_code"]
+                    print(json.dumps(dict(variant=name, revision=revision, exits=codes,
+                                          seconds=round(time.monotonic()-started, 2), public=public,
+                                          acceptance=accepted, diff=git("diff").stdout.decode())))
+                    if codes != expected:
+                        return 1
+                return 0
 
             def account(name):
                 r = client.post("/auth/register", json={"username": name, "password": "live-test-only-123"})
@@ -76,9 +114,10 @@ def main():
             _, outsider = account("live_outsider")
             p = client.post("/projects", json={"name": "Live acceptance"}, headers=headers).json()
             assert client.post(f"/projects/{p['id']}/members", json={"username": member["username"]}, headers=headers).status_code == 201
-            issue = client.post(f"/projects/{p['id']}/issues", json={"title": "Addition returns -1 instead of 5",
-                "description": "In app/calc.py, add(2,3) should return 5 but returns -1. Please investigate."}, headers=headers).json()
-            os.environ["BUGFLOW_AGENT_REPOSITORIES"] = json.dumps({"acceptance-fixture": {"project_id": p["id"], "path": str(repo)}})
+            issue = client.post(f"/projects/{p['id']}/issues", json={"title": title,
+                "description": description}, headers=headers).json()
+            os.environ["BUGFLOW_AGENT_REPOSITORIES"] = json.dumps({"acceptance-fixture": {"project_id": p["id"], "path": str(repo), **extra}})
+            started = time.monotonic()
             question = (f"Read the current project and Issue {issue['id']} using tools. Decide if source debugging is needed. "
                         "If needed, propose Debug for repository alias acceptance-fixture; do not claim authorization.")
             result = client.post("/agent/chat", json={"project_id": p["id"], "message": question}, headers=headers)
@@ -98,10 +137,14 @@ def main():
             assert client.post(url + "/approve", json=approval, headers=headers).status_code == 200
             run_one(lambda: Session(test_engine), llm=llm, sandbox=sandbox)
             completed = client.get(url, headers=headers).json()
-            untouched = (repo / "app/calc.py").read_bytes() == original
+            untouched = target.read_bytes() == original and not git("status", "--porcelain").stdout
             report = {"passed": completed["status"] == "succeeded" and untouched,
                       "status": completed["status"], "original_unchanged": untouched,
                       "report": completed["report"]}
+            report.update(revision=revision, seconds=round(time.monotonic()-started, 2),
+                          image=sandbox.check(), model=os.environ.get("BUGFLOW_LLM_MODEL"))
+            if args.patch_null:
+                report["passed"] &= completed["report"].get("independent_validation") == "passed"
             if report["passed"]:
                 assert client.post(url + "/review", json={"decision": "accepted"}, headers=headers).status_code == 200
             if contains_credential(report, os.environ["BUGFLOW_LLM_API_KEY"]):

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import pytest
@@ -78,6 +79,22 @@ def test_real_worktree_patch_and_cleanup(repository):
         isolated = path
     assert not isolated.exists()
     assert (repo / "app/calc.py").read_bytes() == original
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX executable bits")
+def test_workspace_preserves_executable_mode(repository):
+    repo, _ = repository
+    source = repo / "app/calc.py"
+    source.chmod(0o755)
+    subprocess.run(["git", "-C", str(repo), "update-index", "--chmod=+x", "app/calc.py"], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "-m", "Executable fixture"], check=True)
+    with workspace(repo, "HEAD") as (path, files):
+        assert diff(path, files) == ""
+        (path / "app/calc.py").write_text("changed = True\n")
+        patch = diff(path, files)
+        assert "+changed = True" in patch
+        assert "old mode" not in patch
 
 
 def test_failed_tests_cannot_be_success(repository):
