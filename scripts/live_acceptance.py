@@ -26,7 +26,8 @@ def main():
     args = parser.parse_args()
     if args.config_stdin:
         config = json.loads(sys.stdin.readline())
-        for name in ("BUGFLOW_LLM_API_KEY", "BUGFLOW_LLM_MODEL", "BUGFLOW_LLM_BASE_URL", "BUGFLOW_SANDBOX_IMAGE"):
+        for name in ("BUGFLOW_LLM_API_KEY", "BUGFLOW_LLM_MODEL", "BUGFLOW_LLM_BASE_URL", "BUGFLOW_SANDBOX_IMAGE",
+                     "BUGFLOW_LLM_MAX_TOKENS_BUDGET"):
             if config.get(name):
                 os.environ[name] = config[name]
     os.environ["BUGFLOW_LLM_THINKING"] = "disabled"
@@ -141,7 +142,12 @@ def main():
             untouched = target.read_bytes() == original and not git("status", "--porcelain").stdout
             report = {"passed": completed["status"] == "succeeded" and untouched,
                       "status": completed["status"], "original_unchanged": untouched,
-                      "report": completed["report"]}
+                      "report": completed["report"], "chat_usage": result.json()["usage"]}
+            chat, worker = report["chat_usage"], report["report"]["usage"]
+            report["usage"] = {k: chat[k] + worker[k] for k in (
+                "requests", "probe_requests", "unreported_requests", "prompt_tokens",
+                "completion_tokens", "total_tokens")}
+            report["usage"]["usage_complete"] = chat["usage_complete"] and worker["usage_complete"]
             report.update(revision=revision, seconds=round(time.monotonic()-started, 2),
                           image=sandbox.check(), model=os.environ.get("BUGFLOW_LLM_MODEL"))
             if args.patch_null:

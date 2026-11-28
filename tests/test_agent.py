@@ -59,7 +59,8 @@ def test_query_real_project(client, context, model):
     assert r.status_code == 200
     assert json.loads(llm.messages[-1]["content"])["name"] == "agent project"
     trace = client.get("/agent/traces/" + r.json()["trace_id"], headers=headers).json()
-    assert trace["events"] == [{"step": 0, "tool": "get_project", "ok": True}]
+    assert trace["events"][-1] == {"usage": r.json()["usage"]}
+    assert trace["events"][:-1] == [{"step": 0, "tool": "get_project", "ok": True}]
 
 
 @pytest.mark.parametrize("tool,args", [("get_issue", {"issue_id": 999}), ("approve", {}),

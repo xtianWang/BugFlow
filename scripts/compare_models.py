@@ -20,14 +20,22 @@ def summarize(model, output, exit_code, seconds):
     independent = evidence.get("acceptance", {})
     row.update(stage=result.get("stage", result.get("status", "runner_error")),
                revision=result.get("revision"), image=result.get("image"),
-               baseline=evidence.get("baseline", {}).get("exit_code"),
+               baseline=(evidence.get("baseline") or {}).get("exit_code"),
                candidate=[test["exit_code"] for test in evidence.get("tests", [])],
                acceptance=independent.get("result", {}).get("exit_code"),
                test_hashes=independent.get("tests_sha256"),
                tools=[event["tool"] for event in evidence.get("trace", [])],
                original_unchanged=result.get("original_unchanged"),
                patch_lines=len(evidence.get("diff", "").splitlines()))
-    row["passed"] = bool(exit_code == 0 and result.get("passed") is True
+    usage = result.get("usage", evidence.get("usage", {}))
+    valid_usage = isinstance(usage, dict)
+    for key in ("requests", "prompt_tokens", "completion_tokens", "total_tokens"):
+        present = isinstance(usage, dict) and key in usage
+        value = usage[key] if present else None
+        valid = type(value) is int and value >= 0
+        valid_usage &= not present or valid
+        row[key] = value if valid else None
+    row["passed"] = bool(valid_usage and exit_code == 0 and result.get("passed") is True
                          and result.get("model") == model and row["original_unchanged"]
                          and row["baseline"] == 1 and row["candidate"][-1:] == [0]
                          and row["acceptance"] == 0 and row["test_hashes"] and row["patch_lines"])

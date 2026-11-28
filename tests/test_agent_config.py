@@ -174,5 +174,5 @@ def test_real_adapter_api_trace_do_not_expose_key(client, context, transport, mo
     assert response.json()["detail"]["code"] == code
     trace = client.get("/agent/traces/" + response.json()["detail"]["trace_id"], headers=headers)
     assert trace.status_code == 200
-    assert trace.json()["events"][-1] == {"error_code": code}
+    assert trace.json()["events"][-1]["error_code"] == code
     assert KEY not in response.text + trace.text

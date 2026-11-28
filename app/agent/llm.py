@@ -18,6 +18,7 @@ ERRORS = {
     "llm_timeout": "Provider request timed out.",
     "llm_invalid_response": "Provider returned an invalid or oversized response.",
     "llm_secret_echo": "Provider response blocked because it contained the configured credential.",
+    "llm_token_budget_exceeded": "Execution token budget exceeded.",
     "llm_failed": "Agent model failed.",
 }
 
@@ -45,12 +46,21 @@ class Settings:
     base: str
     thinking: str | None = None
 
+    budget: int | None = None
+
     @classmethod
     def load(cls):
         key = os.getenv("BUGFLOW_LLM_API_KEY", "").strip()
         model = os.getenv("BUGFLOW_LLM_MODEL", "").strip()
         base = os.getenv("BUGFLOW_LLM_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
         thinking = os.getenv("BUGFLOW_LLM_THINKING", "").strip() or None
+        value = os.getenv("BUGFLOW_LLM_MAX_TOKENS_BUDGET", "")
+        try:
+            budget = int(value) if value else None
+            if value and (not value.isascii() or not value.isdecimal() or budget < 100):
+                raise ValueError()
+        except ValueError:
+            raise ModelError("llm_invalid_config") from None
         if thinking not in (None, "disabled"):
             raise ModelError("llm_invalid_config")
         if not key or not model:
@@ -67,12 +77,62 @@ class Settings:
                 raise ValueError()
         except ValueError:
             raise ModelError("llm_invalid_config") from None
-        return cls(key, model, base, thinking)
+        return cls(key, model, base, thinking, budget)
+
+
+class Usage:
+    def __init__(self, checkpoint=lambda: None):
+        self.requests = self.probe_requests = self.unreported_requests = 0
+        self.prompt_tokens = self.completion_tokens = self.total_tokens = 0
+        self.checkpoint = checkpoint
+
+    def summary(self):
+        return {name: getattr(self, name) for name in (
+            "requests", "probe_requests", "unreported_requests", "prompt_tokens",
+            "completion_tokens", "total_tokens")} | {
+                "usage_complete": self.requests > 0 and self.unreported_requests == 0}
+
+    def start(self, probe=False):
+        self.requests += 1
+        self.probe_requests += int(probe)
+        self.unreported_requests += 1
+        self.checkpoint()
+
+    def record(self, raw):
+        if not isinstance(raw, dict):
+            return
+        def count(name):
+            n = raw.get(name)
+            return n if type(n) is int and n >= 0 else None
+        prompt, completion, total = (count(k) for k in (
+            "prompt_tokens", "completion_tokens", "total_tokens"))
+        if prompt is not None and completion is not None and "total_tokens" not in raw:
+            total = prompt + completion
+        self.prompt_tokens += prompt or 0
+        self.completion_tokens += completion or 0
+        self.total_tokens += total if total is not None else (prompt or 0) + (completion or 0)
+        if None not in (prompt, completion, total):
+            self.unreported_requests -= 1
+        self.checkpoint()
+
+
+class ModelRun:
+    """Keep one meter per execution, including for injected scripted models."""
+    def __init__(self, llm, checkpoint=lambda: None):
+        self.llm = llm
+        self.usage = Usage(checkpoint)
+
+    def complete(self, messages, tools):
+        if isinstance(self.llm, LLM):
+            return self.llm.complete(messages, tools, usage=self.usage)
+        self.usage.start()
+        return self.llm.complete(messages, tools)
 
 
 class LLM:
     """Real Chat Completions tool calling; no fallback answers."""
     def __init__(self):
+        self.usage = Usage()
         self._verified = None
         self.execution_guard = None
         self.execution_deadline = None
@@ -86,20 +146,22 @@ class LLM:
             raise ExecutionTimeout("Execution time budget exceeded")
         return min(30, remaining)
 
-    def complete(self, messages, tools):
+    def complete(self, messages, tools, *, usage=None):
+        usage = usage or self.usage
         settings = Settings.load()
         if tools and self._verified != settings:
             probe = self._request(settings,
                 [{"role": "user", "content": "Call capability_probe with no arguments."}],
-                [function("capability_probe", "Harmless capability check; no execution", {})], "required")
+                [function("capability_probe", "Harmless capability check; no execution", {})], "required", usage)
             calls = probe.get("tool_calls") or []
             if (len(calls) != 1 or calls[0]["function"]["name"] != "capability_probe"
                 or json.loads(calls[0]["function"]["arguments"]) != {}):
                 raise ModelError("llm_tools_unsupported")
             self._verified = settings
-        return self._request(settings, messages, tools, "auto")
+        return self._request(settings, messages, tools, "auto", usage)
 
-    def _request(self, settings, messages, tools, choice):
+    def _request(self, settings, messages, tools, choice, usage=None):
+        usage = usage or self.usage
         payload = {"model": settings.model, "messages": messages, "max_tokens": 2000}
         if settings.thinking is not None:
             payload["thinking"] = {"type": settings.thinking}
@@ -107,6 +169,9 @@ class LLM:
             payload.update(tools=tools, tool_choice=choice)
         for attempt in range(2):
             timeout = self._guard()
+            if settings.budget and usage.total_tokens > settings.budget:
+                raise ModelError("llm_token_budget_exceeded")
+            usage.start(choice == "required")
             try:
                 with httpx.Client(timeout=timeout, trust_env=False) as client:
                     with client.stream("POST", settings.base + "/chat/completions",
@@ -121,8 +186,14 @@ class LLM:
                             if len(body) > 128_000:
                                 raise ModelError("llm_invalid_response")
                         response.raise_for_status()
+                data = json.loads(body)
+                if not isinstance(data, dict):
+                    raise ValueError()
+                usage.record(data.get("usage"))
+                if settings.budget and usage.total_tokens > settings.budget:
+                    raise ModelError("llm_token_budget_exceeded")
                 self._guard()
-                message = json.loads(body)["choices"][0]["message"]
+                message = data["choices"][0]["message"]
                 if not isinstance(message, dict):
                     raise ValueError()
                 if contains_credential(message, settings.key):

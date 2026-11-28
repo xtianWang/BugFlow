@@ -8,7 +8,7 @@ from app.agent.models import DebugTask
 from app.agent.repositories import binding
 from app.agent.workspace import workspace
 from app.agent.sandbox import Sandbox, ExecutionTimeout, Cancelled
-from app.agent.llm import LLM
+from app.agent.llm import LLM, ModelError, Usage
 from app.agent.debug import debug
 from app.agent.lifecycle import claim, checkpoint, recover_expired
 from app.agent.acceptance import run_acceptance
@@ -21,7 +21,7 @@ def run_one(factory=lambda: Session(engine), llm=None, sandbox=None):
         return None
     task_id, token = ownership
     deadline = time.monotonic() + 300
-    report = {"baseline": None, "tests": [], "trace": [], "diff": "", "verified": False,
+    report = {"usage": Usage().summary(), "baseline": None, "tests": [], "trace": [], "diff": "", "verified": False,
               "validation": "not_evaluated", "independent_validation": "not_run"}
 
     def guard():
@@ -33,6 +33,7 @@ def run_one(factory=lambda: Session(engine), llm=None, sandbox=None):
     def save():
         checkpoint(factory, task_id, token, report)
 
+    previous_guard = None
     try:
         guard()
         with factory() as db:
@@ -47,6 +48,7 @@ def run_one(factory=lambda: Session(engine), llm=None, sandbox=None):
         sandbox = sandbox or Sandbox()
         llm = llm or LLM()
         if isinstance(llm, LLM):
+            previous_guard = llm.execution_guard, llm.execution_deadline
             llm.execution_guard = guard
             llm.execution_deadline = deadline
         sandbox.check()
@@ -73,10 +75,16 @@ def run_one(factory=lambda: Session(engine), llm=None, sandbox=None):
     except ExecutionTimeout:
         status = "timed_out"
         report["error"] = "Execution time budget exceeded"
+    except ModelError as error:
+        status = "failed"
+        report["error"] = error.code
     except Exception as error:
         status = "failed"
         report["error"] = type(error).__name__
         report["message"] = "Execution failed; check operator configuration"
+    finally:
+        if previous_guard is not None:
+            llm.execution_guard, llm.execution_deadline = previous_guard
     try:
         checkpoint(factory, task_id, token, report, status)
     except Cancelled:
