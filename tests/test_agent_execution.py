@@ -51,7 +51,7 @@ def repository(tmp_path):
         return result.stdout.strip()
     git("init")
     (tmp_path / "app").mkdir()
-    (tmp_path / "app" / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    (tmp_path / "app" / "calc.py").write_text("def add(a, b):\n    return a - b\n", newline="\n")
     git("add", ".")
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
     return tmp_path, git("rev-parse", "HEAD")

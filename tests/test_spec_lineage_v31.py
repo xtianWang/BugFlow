@@ -93,13 +93,13 @@ def test_lineage_and_export(world, client, db_session, repository, monkeypatch):
     assert tool("check_task_lineage", task_id=task_id)["drift_status"] == "empty_patch"
     assert client.get(url + "/patch", headers=headers).status_code == 409
     with workspace(repo, sha) as (path, files):
-        (path / files[0]).write_text("def add(a, b):\n    return a + b\n")
+        (path / files[0]).write_text("def add(a, b):\n    return a + b\n", newline="\n")
         patch = diff(path, files)
     task.status, task.decision, task.report = "succeeded", "accepted", dict(diff=patch, independent_validation="passed")
     db_session.commit()
     for status, changed in [("up_to_date", None), ("drifted_clean", "readme.md"), ("conflict", files[0])]:
         if changed:
-            (repo / changed).write_text("unrelated = 1\n")
+            (repo / changed).write_text("unrelated = 1\n", newline="\n")
             git(repo, "add", changed)
             git(repo, "-c", "user.name=T", "-c", "user.email=t@test", "commit", "-m", "advance")
         before = git(repo, "worktree", "list", "--porcelain")
