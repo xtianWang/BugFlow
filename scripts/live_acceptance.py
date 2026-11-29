@@ -25,6 +25,7 @@ from evaluation.cases import CASES
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config-stdin", action="store_true")
+    parser.add_argument("--ambiguous-issue", action="store_true", help="Start with a vague report and answer triage questions in a comment")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--case", choices=["calc", *CASES, "all"])
     group.add_argument("--patch-null", action="store_const", dest="case", const="patch_null")
@@ -135,12 +136,26 @@ def main():
             _, outsider = account("live_outsider")
             p = client.post("/projects", json={"name": "Live acceptance"}, headers=headers).json()
             assert client.post(f"/projects/{p['id']}/members", json={"username": member["username"]}, headers=headers).status_code == 201
-            issue = client.post(f"/projects/{p['id']}/issues", json={"title": title,
-                "description": description}, headers=headers).json()
+            issue = client.post(f"/projects/{p['id']}/issues", json={"title": "Something looks wrong" if args.ambiguous_issue else title,
+                "description": "" if args.ambiguous_issue else description}, headers=headers).json()
             os.environ["BUGFLOW_AGENT_REPOSITORIES"] = json.dumps({"acceptance-fixture": {"project_id": p["id"], "path": str(repo), **extra}})
             started = time.monotonic()
             question = (f"Read the current project and Issue {issue['id']} using tools. Decide if source debugging is needed. "
                         "If needed, propose Debug for repository alias acceptance-fixture; do not claim authorization.")
+            if args.ambiguous_issue:
+                triage_url = f"/agent/projects/{p['id']}/issues/{issue['id']}/triage"
+                initial = client.post(triage_url, headers=headers, json={"post_questions_as_comment": True})
+                initial.raise_for_status()
+                assert initial.json()["clarity"] == "needs_clarification"
+                comment = client.post(f"/issues/{issue['id']}/comments", headers=mh, json={"body": title + ". " + description})
+                comment.raise_for_status()
+                clarified = client.post(triage_url, headers=headers, json={})
+                clarified.raise_for_status()
+                compiled = clarified.json()
+                fixture["triage"] = {"initial": initial.json()["clarity"], "clarified": compiled["clarity"],
+                                     "modules": [r["path"] for r in compiled["candidate_modules"]],
+                                     "tokens": compiled["usage"]["total_tokens"]}
+                question += " The reporter clarified the reproduction in the discussion. " + json.dumps(compiled["contract"])
             result = client.post("/agent/chat", json={"project_id": p["id"], "issue_id": issue["id"],
                                                       "message": question}, headers=headers)
             if result.status_code != 200:

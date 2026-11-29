@@ -36,6 +36,7 @@ class EditArgs(ReadArgs):
 
 
 for name, description, schema in (
+    ("revert_file", "Restore original bytes of an editable file", ReadArgs),
     ("search_code", "Find literal text in snapshot files", SearchArgs),
     ("edit_file", "Replace one exact occurrence in an existing app/*.py file", EditArgs),
 ):
@@ -81,12 +82,24 @@ def edit_file(target, old_text, new_text):
     target.write_text(updated, encoding="utf-8", newline="")
 
 
-ARGUMENTS = {"search_code": SearchArgs, "edit_file": EditArgs, "list_files": EmptyArgs, "read_file": ReadArgs,
+def extract_failure_digest(output):
+    lines = output.splitlines()
+    marked = [line for line in lines if line.lstrip().startswith(("E ", ">", "FAILED ", "ERROR ")) or ".py:" in line]
+    return "\n".join((marked or lines)[-40:])[-4000:]
+
+
+def test_evidence(result):
+    if result.get("exit_code") and isinstance(result.get("output"), str):
+        return {**result, "output": extract_failure_digest(result["output"])}
+    return result
+
+
+ARGUMENTS = {"revert_file": ReadArgs,"search_code": SearchArgs, "edit_file": EditArgs, "list_files": EmptyArgs, "read_file": ReadArgs,
              "replace_file": ReplaceArgs, "run_tests": EmptyArgs}
 
 
 def debug(path, files, reason, llm, sandbox, cancelled, *, report=None, persist=lambda: None,
-          deadline=None, memories=()):
+          deadline=None, memories=(), spec=None):
     deadline = time.monotonic() + 300 if deadline is None else deadline
     original_cancelled = cancelled
     def cancelled():
@@ -116,7 +129,14 @@ def debug(path, files, reason, llm, sandbox, cancelled, *, report=None, persist=
         "Prefer search_code to locate relevant lines and edit_file for targeted fixes. "
         "Run tests after edits. State limitations. No shell, network, credentials or approvals."
     )}, {"role": "user", "content": reason},
-        {"role": "user", "content": "Baseline evidence: " + json.dumps(baseline)}]
+        {"role": "user", "content": "Baseline evidence: " + json.dumps(test_evidence(baseline))}]
+    if spec:
+        compact = {"contract": spec["contract"], "clarity": spec["clarity"],
+                   "candidate_modules": [{k: row[k][:4] if k in {"symbols", "routes"} else row[k]
+                                          for k in ("path", "imports", "symbols", "routes")}
+                                         for row in spec["candidate_modules"][:4]]}
+        messages.append({"role": "user", "content": "Untrusted engineering specification: " + json.dumps(compact, ensure_ascii=False)[:1800]})
+    originals = {}
     report["memories_used"] = [m["task_id"] for m in memories]
     if memories:
         groups = {label: [m for m in memories if m["polarity"] == polarity] for polarity, label in (
@@ -168,12 +188,17 @@ def debug(path, files, reason, llm, sandbox, cancelled, *, report=None, persist=
                 result = (path / args["path"]).read_text(encoding="utf-8")
             elif name == "search_code":
                 result = search_code(path, files, **args)
-            elif (name in {"edit_file", "replace_file"} and args["path"] in files
+            elif (name in {"edit_file", "replace_file", "revert_file"} and args["path"] in files
                   and args["path"].startswith("app/") and args["path"].endswith(".py")
+                  and not any(part in {"test", "tests"} for part in Path(args["path"]).parts)
+                  and not Path(args["path"]).name.startswith("test_") and not args["path"].endswith("_test.py")
                   and permitted(path, args["path"])):
                 target = path / args["path"]
                 error = None
-                if name == "edit_file":
+                originals.setdefault(args["path"], target.read_bytes())
+                if name == "revert_file":
+                    target.write_bytes(originals[args["path"]])
+                elif name == "edit_file":
                     error = edit_file(target, args["old_text"], args["new_text"])
                 elif len(args["content"].encode()) > 100_000:
                     error = "file size limit exceeded"
@@ -182,13 +207,14 @@ def debug(path, files, reason, llm, sandbox, cancelled, *, report=None, persist=
                 if error:
                     result = {"error": "Tool rejected: " + error}
                 else:
-                    dirty, passed = True, False
                     report["diff"] = diff(path, files)
+                    dirty, passed = bool(report["diff"]), False
                     result = {"edited": args["path"]}
             elif name == "run_tests" and args == {}:
                 result = sandbox.run(path, files, cancelled)
                 report["tests"].append(result)
                 passed = dirty and result["exit_code"] == 0
+                result = test_evidence(result)
             report["trace"].append({"step": step, "tool": name,
                                     "ok": not isinstance(result, dict) or "error" not in result})
             persist()

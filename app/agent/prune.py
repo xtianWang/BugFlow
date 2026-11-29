@@ -25,6 +25,8 @@ def prune(target_engine, days=30, vacuum=False, dry_run=False, prune_traces=Fals
             for run in [report.get("baseline"), *report.get("tests", [])]:
                 if isinstance(run, dict):
                     run.pop("output", None)
+            if isinstance(report.get("bug_spec"), dict):
+                report["bug_spec"] = {k: report["bug_spec"].get(k) for k in ("clarity", "contract")}
             if "diff" in report:
                 report["diff"] = report["diff"][:4000]
             if not dry_run:

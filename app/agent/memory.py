@@ -25,7 +25,7 @@ def context(db, task):
         return None, task.reason
     comments = db.scalars(
         select(IssueComment.body)
-        .where(IssueComment.issue_id == issue.id)
+        .where(IssueComment.issue_id == issue.id, ~IssueComment.body.startswith("[Triage Clarification]"))
         .order_by(IssueComment.id.desc())
         .limit(5)
     )
@@ -74,7 +74,7 @@ def prepare_memory(db, task, status, report, decision=None, note=None):
     )
 
 
-def search(db, project_id, query=None, polarity=None, limit=20):
+def search(db, project_id, query=None, polarity=None, limit=20, *, embeddings=True):
     stmt = select(RepairMemory).where(RepairMemory.project_id == project_id)
     if polarity:
         stmt = stmt.where(RepairMemory.polarity == polarity)
@@ -92,7 +92,7 @@ def search(db, project_id, query=None, polarity=None, limit=20):
                 k: [(m.lesson, 2), (" ".join(m.symbols + m.touched_files), 1)]
                 for k, m in rows.items()
             },
-            stored=stored,
+            stored=stored, embeddings=embeddings,
         )
         if query
         else [(k, {}) for k in rows]
@@ -115,14 +115,14 @@ def search(db, project_id, query=None, polarity=None, limit=20):
     ]
 
 
-def retrieve_repair_memories(db, project_id, query, touched_hints=None, limit=4):
+def retrieve_repair_memories(db, project_id, query, touched_hints=None, limit=4, *, embeddings=True):
     hints = [touched_hints] if isinstance(touched_hints, str) else (touched_hints or [])
     query = " ".join([query, *hints]).strip()
     if not query or limit <= 0:
         return []
     found = []
     counts = {"positive": 0, "negative": 0}
-    for item in search(db, project_id, query, limit=None):
+    for item in search(db, project_id, query, limit=None, embeddings=embeddings):
         polarity = item["polarity"]
         if counts[polarity] < 2:
             counts[polarity] += 1

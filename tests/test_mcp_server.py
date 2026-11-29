@@ -23,7 +23,7 @@ def rpc(method, params=None, **kwargs):
 def test_handshake(version, chosen):
     assert rpc("initialize", dict(protocolVersion=version, capabilities={}, clientInfo=dict(name="test", version="1"))) == {
         "id": "r", "jsonrpc": "2.0", "result": {"capabilities": {"tools": {}}, "protocolVersion": chosen,
-                                               "serverInfo": {"name": "bugflow-mcp", "version": "3.0.0"}}}
+                                               "serverInfo": {"name": "bugflow-mcp", "version": "3.1.0"}}}
     assert handle_message('{"jsonrpc":"2.0","method":"notifications/initialized"}') is None
     assert rpc("ping")["result"] == {}
 
@@ -39,7 +39,7 @@ def test_invalid_message(raw, code):
 def test_catalog_and_errors():
     tools = rpc("tools/list")["result"]["tools"]
     assert {t["name"] for t in tools} == {"search_repair_memory", "list_projects", "get_issue", "find_related_issues",
-        "get_issue_debug_history", "get_debug_task", "propose_debug_task"}
+        "get_issue_debug_history", "get_debug_task", "propose_debug_task", "check_task_lineage", "triage_issue"}
     assert all(t["inputSchema"]["additionalProperties"] is False for t in tools)
     assert rpc("other")["error"]["code"] == -32601
     for params in ({"name": "approve"}, {"name": []}, {"name": "get_issue", "arguments": None}):

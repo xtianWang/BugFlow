@@ -16,7 +16,7 @@ from app.agent.service import issue_data, propose_task
 from app.database import engine
 from app.dependencies import get_current_user
 from app.models import Project, ProjectMember
-from app.routers.agent import debug_history, get_task
+from app.routers.agent import debug_history, get_task, lineage, triage_issue, Triage
 
 Sessions = sessionmaker(engine)
 ProjectId = Annotated[int, Field(gt=0, le=2**63 - 1)]
@@ -32,6 +32,10 @@ class InProject(Empty):
 
 class Issue(InProject):
     issue_id: ProjectId
+
+
+class TriageArgs(Issue, Triage):
+    pass
 
 
 class MemorySearch(InProject):
@@ -57,6 +61,8 @@ class Proposal(InProject):
 
 
 TOOLS = {
+    "triage_issue": (TriageArgs, "Compile an issue specification against a bound repository."),
+    "check_task_lineage": (Task, "Check patch applicability at the current repository HEAD."),
     "list_projects": (Empty, "List accessible projects and your role."),
     "get_issue": (Issue, "Read an issue in its project."),
     "search_repair_memory": (MemorySearch, "Search project repair lessons and anti-patterns."),
@@ -91,11 +97,14 @@ def execute(name, args, db, user, scope):
         return [dict(id=p.id, name=p.name, description=p.description,
                      role="owner" if p.owner_id == user.id else "member")
                 for p in db.scalars(stmt.order_by(Project.id))]
-    if name == "get_debug_task":
+    if name in {"get_debug_task", "check_task_lineage"}:
         task = get_task(args.task_id, db, user)
         check_scope(scope, task["project_id"])
-        return task
+        return lineage(args.task_id, db, user) if name == "check_task_lineage" else task
     check_scope(scope, args.project_id)
+    if name == "triage_issue":
+        from app.agent.llm import LLM
+        return triage_issue(args.project_id, args.issue_id, args, db, user, LLM())
     if name == "get_issue":
         return issue_data(authorize(db, user, args.project_id, args.issue_id), db)
     if name == "search_repair_memory":
@@ -147,7 +156,7 @@ def dispatch(msg, session_factory):
                 and all(isinstance(params["clientInfo"].get(k), str) for k in ("name", "version"))):
             return error(-32602, "Invalid params", rid)
         result = {"protocolVersion": version if version == "2025-03-26" else "2024-11-05",
-                  "capabilities": {"tools": {}}, "serverInfo": {"name": "bugflow-mcp", "version": "3.0.0"}}
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "bugflow-mcp", "version": "3.1.0"}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

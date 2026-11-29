@@ -1,4 +1,12 @@
+import json
+import os
 from typing import Literal
+from app.agent.lineage import check_patch_lineage
+from app.agent.repositories import binding, revision, RepositoryError
+from app.agent.workspace import workspace
+from app.agent.triage import compile_bug_spec
+from app.agent.memory import retrieve_repair_memories
+from app.models import IssueComment
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
@@ -18,6 +26,44 @@ router = APIRouter(prefix="/agent", tags=["agent"])
 
 def get_llm():
     return LLM()
+
+
+class Triage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    repository: str | None = None
+    use_llm: bool = False
+    post_questions_as_comment: bool = False
+
+
+@router.post("/projects/{project_id}/issues/{issue_id}/triage")
+def triage_issue(project_id: int, issue_id: int, data: Triage, db: Session = Depends(get_db),
+                 user: User = Depends(get_current_user), llm=Depends(get_llm)):
+    issue = authorize(db, user, project_id, issue_id)
+    repository = data.repository
+    if repository is None:
+        registry = json.loads(os.getenv("BUGFLOW_AGENT_REPOSITORIES", "{}"))
+        names = [name for name, entry in registry.items() if entry["project_id"] == project_id]
+        if len(names) != 1:
+            raise HTTPException(422, "Specify one project repository")
+        repository = names[0]
+    comments = db.scalars(select(IssueComment.body).where(IssueComment.issue_id == issue_id,
+        ~IssueComment.body.startswith("[Triage Clarification]")).order_by(IssueComment.id.desc()).limit(20))
+    evidence = "\n".join([issue.title, issue.description or "", *reversed(list(comments))])
+    try:
+        repo = binding(project_id, repository)
+        head = revision(repo)
+        with workspace(repo, head) as (path, files):
+            spec = compile_bug_spec(path, files, evidence, related=related(db, user, project_id, evidence, issue_id, embeddings=False),
+                                    memories=retrieve_repair_memories(db, project_id, evidence, embeddings=False),
+                                    use_llm=data.use_llm, llm=llm)
+    except RepositoryError as exc:
+        raise HTTPException(409, "Repository unavailable") from exc
+    if data.post_questions_as_comment and spec["clarifying_questions"]:
+        body = "[Triage Clarification]\n" + "\n".join("- " + q for q in spec["clarifying_questions"])
+        if not db.scalar(select(IssueComment.id).where(IssueComment.issue_id == issue_id, IssueComment.body == body)):
+            db.add(IssueComment(issue_id=issue_id, author_id=user.id, body=body))
+            db.commit()
+    return {**spec, "revision": head, "repository": repository}
 
 
 class Chat(BaseModel):
@@ -90,6 +136,29 @@ def get_task(task_id: str, db: Session = Depends(get_db), user: User = Depends(g
     task = task_access(db, user, task_id)
     return {k: getattr(task, k) for k in ("id", "project_id", "repository", "revision", "reason",
                                           "status", "decision", "report", "approver_id")}
+
+
+@router.get("/tasks/{task_id}/lineage")
+def lineage(task_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    task = task_access(db, user, task_id)
+    try:
+        return check_patch_lineage(task, db)
+    except RepositoryError as exc:
+        raise HTTPException(409, "Repository unavailable") from exc
+
+
+@router.get("/tasks/{task_id}/patch")
+def export_patch(task_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    task = task_access(db, user, task_id)
+    if task.status != "succeeded" or task.decision == "rejected" or not (task.report or {}).get("diff"):
+        raise HTTPException(409, "A successful exportable patch is required")
+    info = lineage(task_id, db, user)
+    link = db.get(IssueTaskLink, task_id)
+    subject = f"Fix Issue #{link.issue_id}" if link else f"Fix task {task_id}"
+    validation = task.report.get("independent_validation", "not_run")
+    header = (f"Subject: [PATCH] {subject}\nBase-Commit: {task.revision}\n"
+              f"Patch-SHA256: {info['patch_sha256']}\nValidation: {validation}\n\n")
+    return {**info, "filename": f"{task_id}.patch", "patch": header + task.report["diff"]}
 
 
 @router.post("/tasks/{task_id}/approve")

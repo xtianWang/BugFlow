@@ -165,14 +165,17 @@ class LLM:
             self._verified = settings
         return self._request(settings, messages, tools, "auto", usage)
 
-    def _request(self, settings, messages, tools, choice, usage=None):
+    def refine_once(self, messages, usage):
+        return self._request(Settings.load(), messages, [], "auto", usage, attempts=1)
+
+    def _request(self, settings, messages, tools, choice, usage=None, *, attempts=2):
         usage = usage or self.usage
         payload = {"model": settings.model, "messages": messages, "max_tokens": 2000}
         if settings.thinking is not None:
             payload["thinking"] = {"type": settings.thinking}
         if tools:
             payload.update(tools=tools, tool_choice=choice)
-        for attempt in range(2):
+        for attempt in range(attempts):
             timeout = self._guard()
             if settings.budget and usage.total_tokens > settings.budget:
                 raise ModelError("llm_token_budget_exceeded")
@@ -226,7 +229,7 @@ class LLM:
                             raise ModelError("llm_secret_echo")
                 return message
             except httpx.HTTPStatusError as error:
-                if attempt == 0 and (error.response.status_code == 429 or error.response.status_code >= 500):
+                if attempt + 1 < attempts and (error.response.status_code == 429 or error.response.status_code >= 500):
                     time.sleep(0.2)
                     continue
                 status = error.response.status_code
@@ -244,7 +247,7 @@ class LLM:
                 # Do not expose or persist arbitrary provider error bodies.
                 raise ModelError(code or ("llm_unavailable" if status >= 500 else "llm_request_rejected")) from None
             except httpx.TransportError as error:
-                if attempt == 0:
+                if attempt + 1 < attempts:
                     continue
                 raise ModelError("llm_timeout" if isinstance(error, httpx.TimeoutException) else "llm_unavailable") from None
             except (ValueError, KeyError, IndexError, TypeError):

@@ -52,7 +52,7 @@ def symbols(text):
     return set(TECH.findall(text)) | {name or call for name, call in identifiers}
 
 
-def rank(query, documents, expand=True, *, stored=None):
+def rank(query, documents, expand=True, *, stored=None, embeddings=True):
     """Documents map stable IDs to sequences of (text, field weight)."""
     corpus = {}
     df = Counter()
@@ -97,7 +97,7 @@ def rank(query, documents, expand=True, *, stored=None):
         )
     stored = stored or {}
     missing = [key for key in texts if key not in stored]
-    embedded = vectors([query, *(texts[key] for key in missing)])
+    embedded = vectors([query, *(texts[key] for key in missing)]) if embeddings else None
     if embedded:
         q, *docs = embedded
         for key, doc in (stored | dict(zip(missing, docs))).items():

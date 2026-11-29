@@ -26,7 +26,7 @@ def authorize(db, user, project_id, issue_id=None):
         return issue
 
 
-def related(db, user, project_id, query, exclude=None, *, expand=True):
+def related(db, user, project_id, query, exclude=None, *, expand=True, embeddings=True):
     authorize(db, user, project_id, exclude)
     query_terms = terms(query, expand)
     if not query_terms and not symbols(query):
@@ -132,4 +132,4 @@ def related(db, user, project_id, query, exclude=None, *, expand=True):
                 c[:240] for c in comments[key] if query_terms & terms(c, expand)
             ],
         )
-    return [items[k] | details for k, details in rank(query, docs, expand)[:5]]
+    return [items[k] | details for k, details in rank(query, docs, expand, embeddings=embeddings)[:5]]

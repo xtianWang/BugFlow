@@ -11,6 +11,8 @@ from app.agent.sandbox import Sandbox, ExecutionTimeout, Cancelled
 from app.agent.llm import LLM, ModelError, Usage
 from app.agent.memory import context, prepare_memory, retrieve_repair_memories
 from app.agent.debug import debug
+from app.agent.triage import compile_bug_spec
+from app.agent.history import related
 from app.agent.lifecycle import claim, checkpoint, recover_expired
 from app.agent.acceptance import run_acceptance
 
@@ -44,7 +46,9 @@ def run_one(factory=lambda: Session(engine), llm=None, sandbox=None):
                 raise RuntimeError("Approver no longer active")
             require_project_owner(get_project_or_404(db, task.project_id), owner)
             repo = binding(task.project_id, task.repository)
-            memories = retrieve_repair_memories(db, task.project_id, context(db, task)[1])
+            issue_id, evidence = context(db, task)
+            memories = retrieve_repair_memories(db, task.project_id, evidence, embeddings=False)
+            neighbors = related(db, owner, task.project_id, evidence, issue_id, embeddings=False)
             revision, reason = task.revision, task.reason
             project_id, repository = task.project_id, task.repository
         sandbox = sandbox or Sandbox()
@@ -56,8 +60,10 @@ def run_one(factory=lambda: Session(engine), llm=None, sandbox=None):
         sandbox.check()
         guard()
         with workspace(repo, revision) as (path, files):
+            spec = compile_bug_spec(path, files, evidence, related=neighbors, memories=memories)
+            report["bug_spec"] = spec
             debug(path, files, reason, llm, sandbox, guard,
-                  memories=memories, report=report, persist=save, deadline=deadline)
+                  spec=spec, memories=memories, report=report, persist=save, deadline=deadline)
             if report["verified"]:
                 guard()
                 acceptance = run_acceptance(project_id, repository, path, files, sandbox, guard)

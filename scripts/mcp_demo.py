@@ -76,7 +76,7 @@ def demo(directory):
             replies = [json.loads(line) for line in output.splitlines()]
             assert [r["id"] for r in replies] == [1, 2, 3, 4, 5]
             init, catalog, search, proposal, denied = [r["result"] for r in replies]
-            assert init["protocolVersion"] == "2025-03-26" and len(catalog["tools"]) == 7
+            assert init["protocolVersion"] == "2025-03-26" and len(catalog["tools"]) == 9
             assert not search["isError"] and not proposal["isError"] and denied["isError"]
             hit, = json.loads(search["content"][0]["text"])
             task = json.loads(proposal["content"][0]["text"])
