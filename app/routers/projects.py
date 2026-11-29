@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.agent.models import AgentTrace, DebugLease, DebugTask, IssueTaskLink
+from app.agent.models import AgentTrace, DebugLease, DebugTask, IssueTaskLink, RepairMemory
 from app.models import Issue, Project, ProjectMember, User
 from app.permissions import (
     get_project_or_404,
@@ -120,7 +120,7 @@ def delete_project(
     require_project_owner(project, current_user)
     tables = inspect(db.connection()).get_table_names()
     tasks = select(DebugTask.id).where(DebugTask.project_id == project.id)
-    for child in (DebugLease, IssueTaskLink):
+    for child in (RepairMemory, DebugLease, IssueTaskLink):
         if child.__tablename__ in tables:
             db.execute(delete(child.__table__).where(child.task_id.in_(tasks)))
     for model in (DebugTask, AgentTrace, Issue, ProjectMember):

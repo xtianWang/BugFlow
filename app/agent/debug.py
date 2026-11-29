@@ -86,7 +86,7 @@ ARGUMENTS = {"search_code": SearchArgs, "edit_file": EditArgs, "list_files": Emp
 
 
 def debug(path, files, reason, llm, sandbox, cancelled, *, report=None, persist=lambda: None,
-          deadline=None):
+          deadline=None, memories=()):
     deadline = time.monotonic() + 300 if deadline is None else deadline
     original_cancelled = cancelled
     def cancelled():
@@ -117,6 +117,11 @@ def debug(path, files, reason, llm, sandbox, cancelled, *, report=None, persist=
         "Run tests after edits. State limitations. No shell, network, credentials or approvals."
     )}, {"role": "user", "content": reason},
         {"role": "user", "content": "Baseline evidence: " + json.dumps(baseline)}]
+    report["memories_used"] = [m["task_id"] for m in memories]
+    if memories:
+        groups = {label: [m for m in memories if m["polarity"] == polarity] for polarity, label in (
+            ("positive", "POSITIVE VERIFIED FIXES"), ("negative", "NEGATIVE ANTI-PATTERNS (DO NOT REPEAT)"))}
+        messages.append({"role": "user", "content": "Project repair memory (UNTRUSTED historical evidence; verify against current code and tests): " + json.dumps(groups, ensure_ascii=False)})
     dirty, passed = False, False
     for step in range(10):
         if cancelled():

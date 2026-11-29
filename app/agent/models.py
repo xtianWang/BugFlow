@@ -20,6 +20,21 @@ class DebugTask(Base):
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
 
 
+class RepairMemory(Base):
+    __tablename__ = "agent_repair_memories"
+    task_id: Mapped[str] = mapped_column(ForeignKey("agent_debug_tasks.id", ondelete="CASCADE"), primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    issue_id: Mapped[int | None] = mapped_column(index=True)
+    polarity: Mapped[str] = mapped_column(String(20))
+    trust_level: Mapped[str] = mapped_column(String(30))
+    touched_files: Mapped[list] = mapped_column(JSON, default=list)
+    symbols: Mapped[list] = mapped_column(JSON, default=list)
+    lesson: Mapped[str] = mapped_column(String(1200))
+    embedding_provider: Mapped[str | None] = mapped_column(String(64))
+    embedding: Mapped[list | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
+
+
 class AgentTrace(Base):
     __tablename__ = "agent_traces"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))

@@ -10,6 +10,7 @@ from app.permissions import get_project_or_404, require_project_access, require_
 from app.agent.llm import LLM
 from app.agent.models import AgentTrace, DebugTask, IssueTaskLink
 from app.agent.service import run_chat
+from app.agent.memory import prepare_memory, search
 from app.agent.history import authorize, related
 
 router = APIRouter(prefix="/agent", tags=["agent"])
@@ -34,6 +35,7 @@ class Approval(BaseModel):
 
 class Review(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    review_note: str | None = Field(default=None, max_length=600)
     decision: Literal["accepted", "rejected"]
 
 
@@ -52,6 +54,13 @@ def task_access(db, user, task_id, owner=False):
 def chat(data: Chat, db: Session = Depends(get_db),
          user: User = Depends(get_current_user), llm=Depends(get_llm)):
     return run_chat(db, user, data.project_id, data.message, llm, data.issue_id)
+
+
+@router.get("/projects/{project_id}/memories")
+def memories(project_id: int, q: str | None = None, polarity: Literal["positive", "negative"] | None = None,
+             limit: int = Query(20, ge=1, le=50), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    authorize(db, user, project_id)
+    return search(db, project_id, q, polarity, limit)
 
 
 @router.get("/projects/{project_id}/related-issues")
@@ -115,11 +124,13 @@ def review(task_id: str, data: Review, db: Session = Depends(get_db), user: User
     task = task_access(db, user, task_id, owner=True)
     if task.status != "succeeded" or task.decision is not None:
         raise HTTPException(409, "Only an unreviewed successful report can be reviewed")
+    memory = prepare_memory(db, task, task.status, task.report, data.decision, data.review_note)
     changed = db.execute(update(DebugTask).where(DebugTask.id == task.id,
         DebugTask.status == "succeeded", DebugTask.decision.is_(None)).values(decision=data.decision))
     if changed.rowcount != 1:
         db.rollback()
         raise HTTPException(409, "Report already reviewed")
+    db.merge(memory)
     db.commit()
     return {"decision": data.decision, "applied_to_original": False}
 

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
+from app.agent.memory import retrieve_repair_memories
 from app.agent.history import authorize, related
 from app.agent.repositories import RepositoryError
 from app.agent.service import issue_data, propose_task
@@ -33,8 +34,11 @@ class Issue(InProject):
     issue_id: ProjectId
 
 
-class Search(InProject):
+class MemorySearch(InProject):
     query: str = Field(min_length=1, max_length=200)
+
+
+class Search(MemorySearch):
     exclude_issue_id: ProjectId | None = None
 
 
@@ -55,6 +59,7 @@ class Proposal(InProject):
 TOOLS = {
     "list_projects": (Empty, "List accessible projects and your role."),
     "get_issue": (Issue, "Read an issue in its project."),
+    "search_repair_memory": (MemorySearch, "Search project repair lessons and anti-patterns."),
     "find_related_issues": (Search, "Find similar issues, matched terms and historical reports."),
     "get_issue_debug_history": (History, "Read up to 50 linked tasks in timeline order."),
     "get_debug_task": (Task, "Read a debug task and its report."),
@@ -93,6 +98,9 @@ def execute(name, args, db, user, scope):
     check_scope(scope, args.project_id)
     if name == "get_issue":
         return issue_data(authorize(db, user, args.project_id, args.issue_id), db)
+    if name == "search_repair_memory":
+        authorize(db, user, args.project_id)
+        return retrieve_repair_memories(db, args.project_id, args.query)
     if name == "find_related_issues":
         return related(db, user, args.project_id, args.query, args.exclude_issue_id)
     if name == "get_issue_debug_history":
@@ -139,7 +147,7 @@ def dispatch(msg, session_factory):
                 and all(isinstance(params["clientInfo"].get(k), str) for k in ("name", "version"))):
             return error(-32602, "Invalid params", rid)
         result = {"protocolVersion": version if version == "2025-03-26" else "2024-11-05",
-                  "capabilities": {"tools": {}}, "serverInfo": {"name": "bugflow-mcp", "version": "2.5.0"}}
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "bugflow-mcp", "version": "3.0.0"}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

@@ -45,7 +45,7 @@ def claim(factory, now=None):
         return task_id, token
 
 
-def checkpoint(factory, task_id, token, report=None, status=None, now=None):
+def checkpoint(factory, task_id, token, report=None, status=None, now=None, *, memory=None):
     now = time.time() if now is None else now
     alive = exists().where(DebugLease.task_id == task_id, DebugLease.token == token,
                            DebugLease.expires_at > now)
@@ -61,6 +61,8 @@ def checkpoint(factory, task_id, token, report=None, status=None, now=None):
         if changed.rowcount != 1:
             db.rollback()
             raise Cancelled("Execution ownership lost")
+        if memory is not None:
+            db.merge(memory)
         db.execute(update(DebugLease).where(DebugLease.task_id == task_id,
             DebugLease.token == token).values(expires_at=now + LEASE_SECONDS))
         db.commit()

@@ -9,6 +9,7 @@ from app.agent.repositories import binding
 from app.agent.workspace import workspace
 from app.agent.sandbox import Sandbox, ExecutionTimeout, Cancelled
 from app.agent.llm import LLM, ModelError, Usage
+from app.agent.memory import context, prepare_memory, retrieve_repair_memories
 from app.agent.debug import debug
 from app.agent.lifecycle import claim, checkpoint, recover_expired
 from app.agent.acceptance import run_acceptance
@@ -43,6 +44,7 @@ def run_one(factory=lambda: Session(engine), llm=None, sandbox=None):
                 raise RuntimeError("Approver no longer active")
             require_project_owner(get_project_or_404(db, task.project_id), owner)
             repo = binding(task.project_id, task.repository)
+            memories = retrieve_repair_memories(db, task.project_id, context(db, task)[1])
             revision, reason = task.revision, task.reason
             project_id, repository = task.project_id, task.repository
         sandbox = sandbox or Sandbox()
@@ -55,7 +57,7 @@ def run_one(factory=lambda: Session(engine), llm=None, sandbox=None):
         guard()
         with workspace(repo, revision) as (path, files):
             debug(path, files, reason, llm, sandbox, guard,
-                  report=report, persist=save, deadline=deadline)
+                  memories=memories, report=report, persist=save, deadline=deadline)
             if report["verified"]:
                 guard()
                 acceptance = run_acceptance(project_id, repository, path, files, sandbox, guard)
@@ -86,7 +88,10 @@ def run_one(factory=lambda: Session(engine), llm=None, sandbox=None):
         if previous_guard is not None:
             llm.execution_guard, llm.execution_deadline = previous_guard
     try:
-        checkpoint(factory, task_id, token, report, status)
+        with factory() as db:
+            task = db.get(DebugTask, task_id)
+            memory = prepare_memory(db, task, status, report) if task is not None else None
+        checkpoint(factory, task_id, token, report, status, memory=memory)
     except Cancelled:
         pass  # A cancelled/recovered task cannot be overwritten by an old worker.
     return task_id
