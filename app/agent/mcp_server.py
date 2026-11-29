@@ -92,7 +92,7 @@ def execute(name, args, db, user, scope):
         return task
     check_scope(scope, args.project_id)
     if name == "get_issue":
-        return issue_data(authorize(db, user, args.project_id, args.issue_id))
+        return issue_data(authorize(db, user, args.project_id, args.issue_id), db)
     if name == "find_related_issues":
         return related(db, user, args.project_id, args.query, args.exclude_issue_id)
     if name == "get_issue_debug_history":

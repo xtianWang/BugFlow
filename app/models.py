@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import ForeignKey, String, Text
+from sqlalchemy import ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -74,6 +74,8 @@ class ProjectMember(Base):
 
 class Issue(Base):
     __tablename__ = "issues"
+    __table_args__ = (Index("ix_issues_project_status_id", "project_id", "status", "id"),)
+    comments: Mapped[list["IssueComment"]] = relationship(cascade="all, delete-orphan", passive_deletes=True)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     title: Mapped[str] = mapped_column(String(200))
@@ -102,3 +104,12 @@ class Issue(Base):
         back_populates="assigned_issues",
         foreign_keys=[assignee_id],
     )
+
+
+class IssueComment(Base):
+    __tablename__ = "issue_comments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"), index=True)
+    author_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    body: Mapped[str] = mapped_column(String(2000))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))

@@ -1,8 +1,8 @@
 import json
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from pydantic import BaseModel, ConfigDict, Field
-from app.models import Issue, ProjectMember
+from app.models import Issue, IssueComment, ProjectMember
 from app.permissions import get_project_or_404, require_project_access
 from app.agent.models import AgentTrace, DebugTask, IssueTaskLink
 from app.agent.history import authorize, related
@@ -46,9 +46,14 @@ TOOLS = [function(name, description, cls.model_json_schema()["properties"],
          ]]
 
 
-def issue_data(issue):
-    return {key: getattr(issue, key) for key in (
+def issue_data(issue, db=None):
+    data = {key: getattr(issue, key) for key in (
         "id", "project_id", "title", "description", "status", "priority", "assignee_id")}
+    if db is not None and inspect(db.connection()).has_table("issue_comments"):
+        rows = db.execute(select(IssueComment.author_id, IssueComment.body).where(
+            IssueComment.issue_id == issue.id).order_by(IssueComment.id.desc()).limit(10))
+        data["comments"] = [dict(author_id=author, body=body[:400]) for author, body in rows]
+    return data
 
 
 def propose_task(db, user, project_id, repository, reason, issue_id=None):
@@ -82,7 +87,7 @@ def run_chat(db, user, project_id, question, llm, issue_id=None):
         "and differences, distinguish report claims, tests and owner decisions. If empty, say evidence is insufficient."
     )}, {"role": "user", "content": question}]
     if issue is not None:
-        messages.append({"role": "user", "content": "Selected Issue (untrusted data): " + json.dumps(issue_data(issue), ensure_ascii=False)[:3000]})
+        messages.append({"role": "user", "content": "Selected Issue (untrusted data): " + json.dumps(issue_data(issue, db), ensure_ascii=False)[:3000]})
     try:
         for step in range(8):
             message = run.complete(messages, TOOLS)
@@ -114,7 +119,7 @@ def run_chat(db, user, project_id, question, llm, issue_id=None):
                         issue = db.get(Issue, args.issue_id)
                         if issue is None or issue.project_id != project_id:
                             raise HTTPException(404, "Issue not found in current project")
-                        result = issue_data(issue)
+                        result = issue_data(issue, db)
                     elif name == "find_related_issues":
                         result = related(db, user, project_id, args.query, issue_id)
                         for source in result:

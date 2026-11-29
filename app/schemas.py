@@ -84,6 +84,7 @@ class IssueCreate(BaseModel):
 
 
 class IssueUpdate(BaseModel):
+    expected_updated_at: datetime | None = None
     title: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = None
     priority: IssuePriority | None = None
@@ -100,7 +101,20 @@ class IssueUpdate(BaseModel):
         return self
 
 
+class IssueCommentCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    body: str = Field(min_length=1, max_length=2000)
+
+
+class IssueCommentResponse(IssueCommentCreate):
+    id: int
+    issue_id: int
+    author_id: int
+    created_at: datetime
+
+
 class IssueStatusUpdate(BaseModel):
+    expected_status: IssueStatus | None = None
     status: IssueStatus
 
     model_config = ConfigDict(extra="forbid")

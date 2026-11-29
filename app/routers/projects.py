@@ -1,10 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import delete, inspect, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.models import Project, ProjectMember, User
+from app.agent.models import AgentTrace, DebugLease, DebugTask, IssueTaskLink
+from app.models import Issue, Project, ProjectMember, User
 from app.permissions import (
     get_project_or_404,
     require_project_access,
@@ -117,7 +118,15 @@ def delete_project(
 ) -> MessageResponse:
     project = get_project_or_404(db, project_id)
     require_project_owner(project, current_user)
-    db.delete(project)
+    tables = inspect(db.connection()).get_table_names()
+    tasks = select(DebugTask.id).where(DebugTask.project_id == project.id)
+    for child in (DebugLease, IssueTaskLink):
+        if child.__tablename__ in tables:
+            db.execute(delete(child.__table__).where(child.task_id.in_(tasks)))
+    for model in (DebugTask, AgentTrace, Issue, ProjectMember):
+        if model.__tablename__ in tables:
+            db.execute(delete(model).where(model.project_id == project.id))
+    db.execute(delete(Project).where(Project.id == project.id))
     db.commit()
     return MessageResponse(message="Project deleted")
 
@@ -202,6 +211,8 @@ def remove_project_member(
             detail="Project member not found",
         )
 
+    db.execute(update(Issue).where(Issue.project_id == project.id, Issue.assignee_id == user_id,
+                                   Issue.status != "closed").values(assignee_id=None))
     db.delete(membership)
     db.commit()
     return MessageResponse(message="Project member removed")
