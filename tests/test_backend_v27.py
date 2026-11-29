@@ -151,15 +151,24 @@ def test_storage_compaction(site):
 
 def test_additive_init_on_legacy_copy(tmp_path):
     import os
-    import shutil
     import subprocess
     import sys
 
     path = tmp_path / "legacy.db"
-    shutil.copyfile(Path(__file__).resolve().parents[1] / "bugflow.db", path)
     url = f"sqlite:///{path}"
     engine = create_engine(url)
-    with engine.connect() as conn:
+    for model in (Base.metadata.tables["users"], Base.metadata.tables["projects"],
+                  Base.metadata.tables["project_members"]):
+        model.create(engine)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "CREATE TABLE issues (id INTEGER NOT NULL PRIMARY KEY, title VARCHAR(200) NOT NULL, "
+            "description TEXT, status VARCHAR(30) NOT NULL, priority VARCHAR(20) NOT NULL, "
+            "project_id INTEGER NOT NULL REFERENCES projects (id), "
+            "creator_id INTEGER NOT NULL REFERENCES users (id), "
+            "assignee_id INTEGER REFERENCES users (id), "
+            "created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL)"
+        )
         original = conn.exec_driver_sql("PRAGMA table_info(issues)").all()
         assert original
     env = dict(os.environ, BUGFLOW_DATABASE_URL=url)
