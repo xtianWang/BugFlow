@@ -1,0 +1,29 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BugFlow Console · Engineering workspace</title>
+<link rel="stylesheet" href="styles.css"><script defer src="app.js"></script>
+</head>
+<body>
+<header><strong class="brand"><b>⌁</b> BugFlow <small>V3.2</small></strong>
+<select id="project" aria-label="项目"></select>
+<select id="mode" aria-label="工作模式"><option value="team">Team 协作模式</option><option value="personal">Personal 极简 Debug</option></select>
+<button id="theme">切换主题</button><span id="user"></span><button id="logout">退出</button></header>
+<main><div class="heading"><div><small>ENGINEERING CONSOLE</small><h1 id="heading">Issue 工作台</h1></div><button id="refresh">↻ 刷新</button></div>
+<div id="layout"><aside><section id="quick" class="personal"><h2>快速记录 Bug</h2></section>
+<section><h2 id="listTitle">Issues</h2><div class="team"><button id="newIssue">＋ 新建 Issue</button>
+<form id="filters"><input name="q" aria-label="搜索标题" maxlength="200" placeholder="搜索 Issue 标题"><select name="status" aria-label="状态筛选"></select><button>搜索</button></form></div><div id="issues"></div></section>
+<section class="personal"><h2>最近任务</h2><div id="recent"></div></section></aside>
+<article><section id="detail"></section><section id="triage"><h2>AST Pre-Locator <small>0 TOKENS</small></h2>
+<label>Repository alias<input id="repo" maxlength="100" placeholder="自动识别项目仓库"></label>
+<button id="run">运行 Triage</button><div id="spec"></div></section>
+<section class="team"><h2>Issue Intelligence</h2><div class="tabs"><button id="history">相似历史 · Hybrid RAG</button><button id="memory">修复经验库</button></div><div id="intel"></div></section>
+<section class="personal" id="warnings"></section><section class="team"><h2>评论</h2><div id="comments"></div>
+<form id="comment"><textarea required maxlength="2000" name="body" aria-label="评论" placeholder="添加评论"></textarea><button>提交评论</button></form></section></article>
+<div id="desk"><section><h2>Debug Tasks</h2><button class="accent" id="submitTask">提交 Debug 任务</button><select class="team" id="scope" aria-label="任务范围"><option value="project">项目任务</option><option value="issue">当前 Issue</option></select><div class="team" id="tasks"></div></section><section id="inspector"></section></div>
+</div></main>
+<dialog id="create"><form method="dialog"><button class="close" aria-label="关闭">×</button></form><h2>新建 Issue</h2></dialog>
+<template id="issueForm"><form class="bug"><label>标题<input name="title" maxlength="200" required></label><label>错误日志 / 堆栈 / 描述<textarea name="description" rows="4"></textarea></label><label class="team">优先级<select name="priority"><option>medium</option><option>low</option><option>high</option><option>urgent</option></select></label><button class="accent">创建 Issue</button></form></template>
+<dialog id="login"><small>BUGFLOW / V3.2</small><h1>登录工程控制台</h1><form id="credentials"><label>用户名<input name="username" autocomplete="username" required></label><label>密码<input type="password" name="password" autocomplete="current-password" required></label><button class="accent">登录</button></form><p>Demo 快捷填入</p><button data-demo="owner">Owner</button> <button data-demo="dev">Dev</button><p id="loginError" role="alert"></p></dialog>
+<div id="toast" role="status"></div></body></html>

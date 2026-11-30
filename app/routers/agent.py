@@ -6,7 +6,8 @@ from app.agent.repositories import binding, revision, RepositoryError
 from app.agent.workspace import workspace
 from app.agent.triage import compile_bug_spec
 from app.agent.memory import retrieve_repair_memories
-from app.models import IssueComment
+from datetime import datetime, timezone
+from app.models import Issue, IssueComment
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
@@ -16,8 +17,8 @@ from app.dependencies import get_current_user
 from app.models import User
 from app.permissions import get_project_or_404, require_project_access, require_project_owner
 from app.agent.llm import LLM
-from app.agent.models import AgentTrace, DebugTask, IssueTaskLink
-from app.agent.service import run_chat
+from app.agent.models import AgentTrace, DebugTask, IssueTaskLink, RepairMemory
+from app.agent.service import DebugArgs, propose_task, run_chat
 from app.agent.memory import prepare_memory, search
 from app.agent.history import authorize, related
 
@@ -63,7 +64,7 @@ def triage_issue(project_id: int, issue_id: int, data: Triage, db: Session = Dep
         if not db.scalar(select(IssueComment.id).where(IssueComment.issue_id == issue_id, IssueComment.body == body)):
             db.add(IssueComment(issue_id=issue_id, author_id=user.id, body=body))
             db.commit()
-    return {**spec, "revision": head, "repository": repository}
+    return {**spec, "needs_clarification": bool(spec["clarifying_questions"]), "revision": head, "repository": repository}
 
 
 class Chat(BaseModel):
@@ -102,11 +103,79 @@ def chat(data: Chat, db: Session = Depends(get_db),
     return run_chat(db, user, data.project_id, data.message, llm, data.issue_id)
 
 
+class IssueDebugRequest(DebugArgs):
+    issue_id: int = Field(gt=0)
+
+
+@router.post("/projects/{project_id}/tasks", status_code=201)
+def create_debug_task(project_id: int, data: IssueDebugRequest, db: Session = Depends(get_db),
+                      user: User = Depends(get_current_user)):
+    try:
+        task = propose_task(db, user, project_id, data.repository, data.reason, data.issue_id)
+    except RepositoryError as exc:
+        raise HTTPException(409, "Repository unavailable") from exc
+    return {"id": task.id, "revision": task.revision, "status": task.status}
+
+
+@router.get("/projects/{project_id}/tasks")
+def project_tasks(project_id: int, status: str | None = None, issue_id: int | None = None,
+                  db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    authorize(db, user, project_id)
+    task = DebugTask
+    report = task.report
+    stmt = (select(task.id, Issue.id.label("issue_id"), task.project_id, task.status,
+                   task.requester_id.label("requested_by"), task.approver_id.label("approved_by"),
+                   task.revision.label("base_commit"), task.decision.label("review_status"),
+                   report["review_note"].as_string().label("review_note"),
+                   report["validation"].as_string().label("validation"),
+                   report["verified"].as_boolean().label("verified"),
+                   report["independent_validation"].as_string().label("independent"),
+                   report["usage"]["total_tokens"].as_integer().label("total_tokens"),
+                   task.created_at, report["updated_at"].as_string().label("updated_at"))
+            .outerjoin(IssueTaskLink, IssueTaskLink.task_id == task.id)
+            .outerjoin(Issue, (Issue.id == IssueTaskLink.issue_id) &
+                       (Issue.created_at == IssueTaskLink.issue_created_at) & (Issue.project_id == project_id))
+            .where(task.project_id == project_id).order_by(task.id.desc()))
+    if issue_id is not None:
+        stmt = stmt.where(Issue.id == issue_id)
+    if status is not None:
+        stmt = stmt.where(task.status == status)
+    summaries = []
+    for row in db.execute(stmt).mappings():
+        item = dict(row)
+        validation = item.pop("validation")
+        verified = item.pop("verified")
+        independent = item.pop("independent")
+        item["candidate_passed"] = True if validation in {
+            "candidate_tests_passed", "independent_tests_failed", "independent_tests_passed"
+        } else verified
+        item["independent_passed"] = {"passed": True, "failed": False}.get(independent)
+        item["total_tokens"] = item["total_tokens"] or 0
+        summaries.append(item)
+    return summaries
+
+
 @router.get("/projects/{project_id}/memories")
 def memories(project_id: int, q: str | None = None, polarity: Literal["positive", "negative"] | None = None,
-             limit: int = Query(20, ge=1, le=50), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+             limit: int | None = Query(None, ge=1, le=50), kind: Literal["positive", "negative", "all"] = "all",
+             db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     authorize(db, user, project_id)
-    return search(db, project_id, q, polarity, limit)
+    if polarity and kind not in ("all", polarity):
+        raise HTTPException(422, "Conflicting memory filters")
+    selected = polarity or (kind if kind != "all" else None)
+    if q or polarity or (limit and kind == "all"):
+        return search(db, project_id, q, selected, limit or 20)
+    stmt = (select(RepairMemory, DebugTask.reason, DebugTask.report["review_note"].as_string())
+            .join(DebugTask, DebugTask.id == RepairMemory.task_id)
+            .where(RepairMemory.project_id == project_id, DebugTask.project_id == project_id)
+            .order_by(RepairMemory.task_id.desc()).limit(limit))
+    if selected:
+        stmt = stmt.where(RepairMemory.polarity == selected)
+    return [dict(id=m.task_id, project_id=m.project_id, issue_id=m.issue_id, task_id=m.task_id,
+                 outcome=m.trust_level, is_negative=m.polarity == "negative", title=reason,
+                 summary=m.lesson, files_changed=m.touched_files, review_note=note, created_at=m.created_at,
+                 polarity=m.polarity, trust_level=m.trust_level, lesson=m.lesson, symbols=m.symbols,
+                 touched_files=m.touched_files) for m, reason, note in db.execute(stmt)]
 
 
 @router.get("/projects/{project_id}/related-issues")
@@ -195,7 +264,8 @@ def review(task_id: str, data: Review, db: Session = Depends(get_db), user: User
         raise HTTPException(409, "Only an unreviewed successful report can be reviewed")
     memory = prepare_memory(db, task, task.status, task.report, data.decision, data.review_note)
     changed = db.execute(update(DebugTask).where(DebugTask.id == task.id,
-        DebugTask.status == "succeeded", DebugTask.decision.is_(None)).values(decision=data.decision))
+        DebugTask.status == "succeeded", DebugTask.decision.is_(None)).values(decision=data.decision,
+            report={**task.report, "review_note": data.review_note, "updated_at": datetime.now(timezone.utc).isoformat()}))
     if changed.rowcount != 1:
         db.rollback()
         raise HTTPException(409, "Report already reviewed")
