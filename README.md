@@ -11,8 +11,8 @@
 
 | 版本 | 核心工程主题 | 关键实现与实测证据 | 详细文档 |
 | :--- | :--- | :--- | :--- |
-| **V3.2** | **零依赖双模式工程控制台（`/ui`）与一键演示环境** | 纯原生 ES Modules + CSS 变量构建暗/亮双主题 `/ui` 控制台（零 `node_modules` / 零 CDN），支持 **Team 协作模式**（Issue 筛选、评论、0-Token Triage 澄清、Hybrid RAG + 正负向 RepairMemory 卡片、Owner SHA 绑定审批、Lineage 漂移徽章、Unified Diff 与 `.patch` 下载）与 **Personal 极简 Debug 模式** 一键切换；提供 `scripts/demo_seed.py` 一键生成隔离演示库与多模块 Git 仓库 | [控制台入口](app/static/index.html) · [一键演示脚本](scripts/demo_seed.py) |
-| **V3.1** | **模糊 Issue 规格编译、0-Token AST 预定位与补丁谱系治理** | Python `ast` 零 Token 提取路由/Schema/表结构与跨模块导入链，检测模糊报告并自动生成 `[Triage Clarification]` 澄清评论；新增 `revert_file` 回滚与 pytest 报错摘要裁剪；基于临时快照 `git apply --check` 检测 `up_to_date` / `drifted_clean` / `conflict` 漂移状态并导出 `.patch`；此前未通过的 `pagination_tiebreak` 经澄清编译后通过真实 `runsc` 独立验收 | [规格编译与谱系](docs/spec-lineage-v3.1.md) |
+| **V3.2** | **零依赖双模式工程控制台（`/ui`）与一键演示环境** | 原生 JavaScript（defer 加载） + CSS 变量构建暗/亮双主题 `/ui` 控制台（零 `node_modules` / 零 CDN），支持 **Team 协作模式**（Issue 筛选、评论、0-Token Triage 澄清、Hybrid RAG + 正负向 RepairMemory 卡片、Owner SHA 绑定审批、Lineage 漂移徽章、Unified Diff 与 `.patch` 下载）与 **Personal 极简 Debug 模式** 一键切换；提供 `scripts/demo_seed.py` 一键生成隔离演示库与多模块 Git 仓库 | [控制台入口](app/static/index.html) · [一键演示脚本](scripts/demo_seed.py) |
+| **V3.1** | **模糊 Issue 规格编译、0-Token AST 预定位与补丁谱系治理** | Python `ast` 零 Token 提取路由/Schema/表结构与跨模块导入链，检测模糊报告并可按请求写入 `[Triage Clarification]` 澄清评论；新增 `revert_file` 回滚与 pytest 报错摘要裁剪；基于临时快照 `git apply --check` 检测 `up_to_date` / `drifted_clean` / `conflict` 漂移状态并导出 `.patch`；此前未通过的 `pagination_tiebreak` 经澄清编译后通过真实 `runsc` 独立验收 | [规格编译与谱系](docs/spec-lineage-v3.1.md) |
 | **V3.0** | **三通道混合 RAG 与正负双轨修复记忆库** | 字段加权 Okapi BM25 + 技术符号/路径/异常签名通道 + 可选 HTTPS `/embeddings` 语义向量 RRF 融合；自动沉淀正向验证修复卡与负向反模式警示卡（含独立验收失败与 Owner 拒绝附言）；16 查询消融基准 `MRR` 从 `0.071`（纯词法）/ `0.286`（V2.3）提升至 `1.000`，平均延时 `3.92 ms`，跨项目泄露率 `0%` | [混合 RAG 与记忆](docs/rag-memory-v3.0.md) |
 | **V2.7** | **轻量高性能后端加固、并发安全与存储压缩** | 文件级 SQLite 自动启用 `WAL`、`foreign_keys=ON`、`busy_timeout=5000`；Issue 列表复合索引过滤、确定性分页与 `X-Total-Count`；单条 SQL 原子条件状态流转与 `expected_updated_at` 乐观锁（多线程并发实测 `1×200 + 3×409`）；移除成员同事务解绑未关闭 Issue；新增 `IssueComment` 及保留审计字段的 `prune --vacuum` 日志压缩工具 | [后端加固与效率账本](docs/backend-v2.7-hardening.md) |
 | **V2.6** | **四案例后端缺陷基准与双模型评测** | 覆盖 PATCH 显式 `null`、状态机越级、项目作用域更新、过滤计数与同优先级分页 4 个多文件案例；24 次 `runsc` 容器三态校准 100% 拦截投机补丁 | [四案例基准与实测](docs/benchmark-v2.6.md) |
@@ -73,7 +73,7 @@ flowchart TD
 ### 轻量级与资源效率约束（Anti-Bloat Design）
 - **零重型依赖膨胀**：`requirements.txt` 始终仅保留 **8 个基础 Python 包**（无 PyTorch、无重型向量数据库、无黑盒 Agent 框架）。
 - **Token 经济学**：仓库 AST 路由/Schema/导入链预定位、`BugSpec` 模糊度判定、BM25+符号混合检索全部支持 **0 LLM Token 本地确定性运行**；注入 Worker 的 `BugSpec`（`<= 1800` 字符）、`RepairMemory`（`<= 1600` 字符）与 pytest 失败摘要（`<= 4000` 字符）均设硬性截断上界。
-- **磁盘与内存自洁**：列表接口强制分页上界（`limit <= 100`）；快照与漂移检查均在 `TemporaryDirectory` + `finally` 中强制回收；提供 `python -m app.agent.prune --days 30 --vacuum` 在保留审计元数据的前提下裁剪陈旧测试输出并回收 SQLite 物理页。
+- **磁盘与内存自洁**：Issue 与评论列表强制分页上界（`limit <= 100`）；快照与漂移检查均在 `TemporaryDirectory` + `finally` 中强制回收；提供 `python -m app.agent.prune --days 30 --vacuum` 在保留审计元数据的前提下裁剪陈旧测试输出并回收 SQLite 物理页。
 
 ---
 
@@ -96,6 +96,8 @@ $env:BUGFLOW_SECRET_KEY = python -c "import secrets; print(secrets.token_hex(32)
 # 全量离线测试（隔离内存/临时 SQLite，不触碰正式 bugflow.db）
 python -B -m pytest -q -p no:cacheprovider
 
+python -B evaluation/bench_concurrency.py
+
 # 16 查询三模式检索消融基准（Lexical vs V2.3 vs V3.0 Hybrid RAG）
 python -B scripts/eval_retrieval.py
 
@@ -106,7 +108,7 @@ python -B scripts/mcp_demo.py
 python -B scripts/history_demo.py
 ```
 
-截至 2026-11-30（V3.2）：
+本轮 Windows 实测见 [可复现基准报告](docs/BENCHMARK_REPORT.md)。以下为 V3.2 平台记录：
 - **WSL2 Ubuntu 24.04（Python 3.12）**：**`212 passed`**
 - **Windows（Python 3.14）**：**`210 passed, 2 skipped`**（跳过项为 POSIX 可执行位与符号链接平台专属测试）
 
@@ -144,4 +146,4 @@ $env:BUGFLOW_LLM_API_KEY = Read-Host '输入 API Key' -MaskInput
 - [V2.7 后端 SQLite WAL 并发加固与存储效率账本](docs/backend-v2.7-hardening.md)
 - [V2.6 四案例后端修复基准与双模型实测](docs/benchmark-v2.6.md)
 - [V2.5 MCP 客户端配置说明](docs/mcp-server.md)
-- [Agent 实习面试复盘手册（升级至 V3.1）](docs/面试复盘手册.md)
+- [Agent 实习面试复盘手册（V3.2 完整版）](docs/面试复盘手册.md)
