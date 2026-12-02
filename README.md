@@ -129,6 +129,8 @@ python -m app.agent.prune --days 30 --vacuum
 
 ### 4. 模型服务与受控沙箱配置（可选）
 
+无需供应商密钥即可验证聊天请求与缓存：在 BugFlow 目录运行 `python scripts/verify_gateway_integration.py`。环境准备、手动启动和 Compose 命令见 [MiniLLM-Gateway 联调指南](docs/GATEWAY_INTEGRATION.md)。
+
 仅在调用 `/agent/chat`、`use_llm=true` 规格细化、远程 `/embeddings` 或运行 `runsc` 沙箱修复时配置：
 
 ```powershell

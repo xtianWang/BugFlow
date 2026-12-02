@@ -48,6 +48,20 @@ def test_missing_config(variable, value, monkeypatch):
     assert error.value.code == "llm_not_configured"
 
 
+@pytest.mark.parametrize(("host", "key", "model"), [
+    ("gateway.example", "bugflow-lab", "mock"),
+    ("gateway", KEY, "mock"),
+    ("127.0.0.1", "bugflow-lab", "compatible-model"),
+])
+def test_http_exception_requires_local_mock_settings(monkeypatch, host, key, model):
+    monkeypatch.setenv("BUGFLOW_LLM_BASE_URL", f"http://{host}/v1")
+    monkeypatch.setenv("BUGFLOW_LLM_API_KEY", key)
+    monkeypatch.setenv("BUGFLOW_LLM_MODEL", model)
+    with pytest.raises(ModelError) as error:
+        Settings.load()
+    assert error.value.code == "llm_invalid_config"
+
+
 def test_deepseek_nonthinking_is_explicit(monkeypatch, transport):
     requests = []
     def handler(request):

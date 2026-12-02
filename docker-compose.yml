@@ -1,0 +1,38 @@
+services:
+  bugflow:
+    build: .
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      BUGFLOW_SECRET_KEY: ${BUGFLOW_SECRET_KEY:?Set BUGFLOW_SECRET_KEY}
+      BUGFLOW_DATABASE_URL: ${BUGFLOW_DATABASE_URL:-sqlite:////data/bugflow.db}
+      BUGFLOW_LLM_BASE_URL: ${BUGFLOW_LLM_BASE_URL:-http://gateway:8000/v1}
+      BUGFLOW_LLM_MODEL: ${BUGFLOW_LLM_MODEL:-mock}
+      BUGFLOW_LLM_API_KEY: ${BUGFLOW_LLM_API_KEY:-bugflow-lab}
+    volumes: ["bugflow-data:/data"]
+  postgres:
+    profiles: ["postgres"]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: bugflow
+      POSTGRES_USER: bugflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bugflow-lab}
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bugflow -d bugflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  mock:
+    profiles: ["gateway"]
+    build: ../MiniLLM-Gateway
+    command: ["uvicorn", "minillm_gateway.mock_upstream:create_mock_app", "--factory", "--host", "0.0.0.0", "--port", "8001"]
+  gateway:
+    profiles: ["gateway"]
+    build: ../MiniLLM-Gateway
+    depends_on: [mock]
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      MINILLM_CONFIG: '{"upstreams":[{"name":"mock","base_url":"http://mock:8001"}]}'
+volumes:
+  bugflow-data:
+  postgres-data:

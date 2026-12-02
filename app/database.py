@@ -5,8 +5,6 @@ from sqlalchemy.orm import DeclarativeBase, Session
 
 from app.config import DATABASE_URL
 
-engine = create_engine(DATABASE_URL)
-
 
 def configure_sqlite(target_engine):
     @event.listens_for(target_engine, "connect")
@@ -23,8 +21,14 @@ def configure_sqlite(target_engine):
             cursor.close()
 
 
-if DATABASE_URL.startswith("sqlite"):
-    configure_sqlite(engine)
+def build_engine(url):
+    target_engine = create_engine(url)
+    if target_engine.dialect.name == "sqlite":
+        configure_sqlite(target_engine)
+    return target_engine
+
+
+engine = build_engine(DATABASE_URL)
 
 
 class Base(DeclarativeBase):

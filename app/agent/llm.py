@@ -65,16 +65,19 @@ class Settings:
             raise ModelError("llm_invalid_config")
         if not key or not model:
             raise ModelError("llm_not_configured")
-        validate_endpoint(base, key, model)
+        validate_endpoint(base, key, model, allow_mock_http=True)
         return cls(key, model, base, thinking, budget)
 
 
-def validate_endpoint(base, key, model):
+def validate_endpoint(base, key, model, *, allow_mock_http=False):
     """Validate a credential-bearing model service endpoint before any request."""
     try:
         url = urlsplit(base)
         _ = url.port
-        if (url.scheme != "https" or not url.hostname or url.username is not None
+        lab_http = (allow_mock_http and url.scheme == "http"
+                    and url.hostname in {"127.0.0.1", "localhost", "::1", "gateway"}
+                    and key == "bugflow-lab" and model == "mock")
+        if ((url.scheme != "https" and not lab_http) or not url.hostname or url.username is not None
             or url.password is not None or url.query or url.fragment
             or any(c.isspace() or ord(c) < 32 for c in base) or "\\" in base
             or base.endswith("/chat/completions")
